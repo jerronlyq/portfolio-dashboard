@@ -12,7 +12,16 @@ GOOGL,Tech,3000.00,25,3100.00,0,USD
 DBS,Bank,5000.00,100,6000.00,10.00,SGD`;
 
 // Per-ticker line colours — shared between chips and chart datasets
-const CHART_COLORS = ['#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#3b82f6', '#ec4899', '#6366f1', '#f97316'];
+const CHART_COLORS = ['#12315F', '#2F80C0', '#0F7B45', '#B7791F', '#7C3AED', '#C0262D', '#0E7490', '#6B7280'];
+
+// Classic Statement chart theme (light surfaces) — keep in sync with styles.css tokens.
+const CHART_BRAND      = '#12315F';
+const CHART_BRAND_MID  = '#4F86C6';
+const CHART_BRAND_SOFT = '#A9C6E8';
+const CHART_TICK       = '#5B6577';
+const CHART_GRID       = '#E8ECF1';
+const CHART_POS        = '#0F7B45';
+const CHART_NEG        = '#C0262D';
 
 // Fixed tab names within the single Google Sheet — must match the
 // ACTIVE_SHEET / REALIZED_SHEET / SNAPSHOT_SHEET constants in
@@ -45,7 +54,12 @@ let selectedHistoryTickers = new Set();
 let selectedRealizedYear  = 'All';
 let selectedTxnYear       = 'All';
 let txnChartView          = 'monthly'; // 'monthly' | 'yearly'
-let selectedTxnMonth      = 'All';     // 'All' or a 'YYYY-MM' key — filters the Transaction Log TABLE only, independent of the chart's own year filter above
+let positionsGroupBy      = (() => { try { return localStorage.getItem('positions_group_by') || 'category'; } catch (e) { return 'category'; } })();
+// Month pickers on Activity and Realized P&L: 'All' or a 'YYYY-MM' key,
+// defaulting to the current month. They filter each page's summary figures
+// and table; the trend charts keep their own year filters.
+let selectedTxnMonth      = currentMonthKey();
+let selectedRealizedMonth = currentMonthKey();
 
 // Pagination: page 1 is always index 0 of the already-sorted/filtered array.
 // A distinct page counter per table since each paginates independently.
@@ -81,6 +95,13 @@ const isMajorSource = (source) => {
 };
 
 const MONTH_LABELS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+// A function declaration (hoisted) because the month-picker state above is
+// initialised from it before this line runs.
+function currentMonthKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
 
 // ── Module-Level Utilities ────────────────────────────────────────────────────
 
@@ -169,12 +190,17 @@ const formatCurrency = (value) => {
 };
 
 // Compact axis-label formatter: $182k, $1.2M, etc.
+// One decimal where needed so $3.5k and $4k ticks don't both read "$4k";
+// negatives get a leading minus instead of falling through to "$-1234".
 const formatAxisValue = (val) => {
   const converted = toDisplayCurrency(val);
   const symbol    = activeCurrency === 'SGD' ? 'S$' : '$';
-  if (converted >= 1_000_000) return `${symbol}${(converted / 1_000_000).toFixed(1)}M`;
-  if (converted >= 1_000)     return `${symbol}${(converted / 1_000).toFixed(0)}k`;
-  return `${symbol}${converted.toFixed(0)}`;
+  const sign      = converted < 0 ? '−' : '';
+  const abs       = Math.abs(converted);
+  const trim      = (n) => String(Number(n.toFixed(1)));
+  if (abs >= 1_000_000) return `${sign}${symbol}${trim(abs / 1_000_000)}M`;
+  if (abs >= 1_000)     return `${sign}${symbol}${trim(abs / 1_000)}k`;
+  return `${sign}${symbol}${abs.toFixed(0)}`;
 };
 
 function updateLastRefreshed() {
@@ -476,47 +502,62 @@ document.addEventListener('DOMContentLoaded', async () => {
   await fetchExchangeRate();
   try { if (typeof feather !== 'undefined') feather.replace(); } catch (e) {}
   if (typeof Chart !== 'undefined') {
-    Chart.defaults.color = '#94a3b8';
-    Chart.defaults.font.family = "'Outfit', sans-serif";
+    Chart.defaults.color = CHART_TICK;
+    Chart.defaults.font.family = "'Inter', sans-serif";
   }
 
-  // ── Data sources collapsible panel ───────────────────────────────────────
+  // ── Settings drawer (data sources) ────────────────────────────────────────
 
-  const sourcesToggle = document.getElementById('sources-toggle');
-  const sourcesBody   = document.getElementById('sources-body');
-  const chevron       = document.getElementById('sources-chevron');
+  const sourcesBody     = document.getElementById('sources-body');
+  const sourcesBackdrop = document.getElementById('sources-backdrop');
 
-  sourcesToggle.addEventListener('click', () => {
-    const isNowOpen = sourcesBody.classList.toggle('open');
-    if (chevron) chevron.style.transform = isNowOpen ? 'rotate(180deg)' : 'rotate(0deg)';
-    localStorage.setItem('sources_panel_open', isNowOpen);
+  const setSourcesOpen = (open) => {
+    sourcesBody.classList.toggle('open', open);
+    sourcesBody.setAttribute('aria-hidden', String(!open));
+    sourcesBackdrop?.classList.toggle('hidden', !open);
+    if (open) document.getElementById('sheet-id')?.focus();
+  };
+
+  document.getElementById('sources-toggle')?.addEventListener('click', () => {
+    setSourcesOpen(!sourcesBody.classList.contains('open'));
+  });
+  document.getElementById('sources-manage')?.addEventListener('click', () => setSourcesOpen(true));
+  document.getElementById('sources-close')?.addEventListener('click', () => setSourcesOpen(false));
+  sourcesBackdrop?.addEventListener('click', () => setSourcesOpen(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && sourcesBody.classList.contains('open')) setSourcesOpen(false);
   });
 
-  // Restore panel state — open by default on first visit
-  const panelState = localStorage.getItem('sources_panel_open');
-  if (panelState === 'true' || panelState === null) {
-    sourcesBody.classList.add('open');
-    if (chevron) chevron.style.transform = 'rotate(180deg)';
-  }
+  // First visit (nothing connected yet): open the drawer so setup is obvious.
+  if (!localStorage.getItem('saved_sheet_id')) setSourcesOpen(true);
 
   updateSourcePills();
 
-  // ── Currency toggle ───────────────────────────────────────────────────────
+  // ── Currency toggle (USD / SGD segmented control) ─────────────────────────
 
-  const toggle = document.getElementById('currency-toggle');
-  if (toggle) {
-    toggle.addEventListener('change', (e) => {
-      activeCurrency = e.target.checked ? 'SGD' : 'USD';
-      const usdLabel = document.getElementById('usd-label');
-      const sgdLabel = document.getElementById('sgd-label');
-      if (activeCurrency === 'SGD') {
-        if (usdLabel) { usdLabel.style.color = 'var(--text-secondary)'; usdLabel.style.fontWeight = '500'; }
-        if (sgdLabel) { sgdLabel.style.color = 'var(--accent-purple)'; sgdLabel.style.fontWeight = '600'; }
-      } else {
-        if (usdLabel) { usdLabel.style.color = 'var(--accent-cyan)'; usdLabel.style.fontWeight = '600'; }
-        if (sgdLabel) { sgdLabel.style.color = 'var(--text-secondary)'; sgdLabel.style.fontWeight = '500'; }
-      }
-      renderDashboard();
+  const setCurrency = (ccy) => {
+    activeCurrency = ccy;
+    ['USD', 'SGD'].forEach(c => {
+      const btn = document.getElementById(`ccy-${c.toLowerCase()}`);
+      if (!btn) return;
+      btn.classList.toggle('active', c === ccy);
+      btn.setAttribute('aria-pressed', String(c === ccy));
+    });
+    renderDashboard();
+  };
+  document.getElementById('ccy-usd')?.addEventListener('click', () => setCurrency('USD'));
+  document.getElementById('ccy-sgd')?.addEventListener('click', () => setCurrency('SGD'));
+
+  // ── Positions "Group by" ──────────────────────────────────────────────────
+
+  const groupBySelect = document.getElementById('group-by');
+  if (groupBySelect) {
+    groupBySelect.value = positionsGroupBy;
+    groupBySelect.addEventListener('change', () => {
+      positionsGroupBy = groupBySelect.value;
+      try { localStorage.setItem('positions_group_by', positionsGroupBy); } catch (e) {}
+      activePage = 1;
+      if (currentTab === 'active') renderDashboard();
     });
   }
 
@@ -795,43 +836,52 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // ── Table column sorting ──────────────────────────────────────────────────
 
-  document.querySelectorAll('th.sortable').forEach(th => {
-    th.addEventListener('click', (e) => {
-      const column      = e.target.getAttribute('data-sort');
-      const tableId     = e.target.closest('table').id;
-      const isRealized  = tableId === 'table-realized';
-      const isTxnLog    = tableId === 'table-transactions';
+  // Delegated, because the grouped Positions tables are rebuilt on every
+  // render — a listener bound once at load would miss them. Grouped tables
+  // carry data-sort-table="table-active" so they share the flat table's sort.
+  document.addEventListener('click', (e) => {
+    const th = e.target.closest('th.sortable');
+    if (!th) return;
+    const table      = th.closest('table');
+    const column     = th.getAttribute('data-sort');
+    const tableId    = table.dataset.sortTable || table.id;
+    const isRealized = tableId === 'table-realized';
+    const isTxnLog   = tableId === 'table-transactions';
+    // "% port" sorts the same as market value — weight isn't stored per row.
+    const key        = column === 'weight' ? 'totalMktVal' : column;
 
-      if (currentSort.column === column && currentSort.table === tableId) {
-        currentSort.direction = currentSort.direction === 'asc' ? 'desc' : 'asc';
-      } else {
-        currentSort.column    = column;
-        currentSort.direction = 'asc';
-        currentSort.table     = tableId;
+    if (currentSort.column === column && currentSort.table === tableId) {
+      currentSort.direction = currentSort.direction === 'asc' ? 'desc' : 'asc';
+    } else {
+      currentSort.column    = column;
+      currentSort.direction = 'asc';
+      currentSort.table     = tableId;
+    }
+
+    document.querySelectorAll(`#${tableId} th.sortable`).forEach(h => h.classList.remove('sort-asc', 'sort-desc'));
+    document.querySelectorAll(`#${tableId} th.sortable[data-sort="${column}"]`)
+      .forEach(h => h.classList.add(currentSort.direction === 'asc' ? 'sort-asc' : 'sort-desc'));
+
+    const dataTarget = isTxnLog ? globalTransactionLog : (isRealized ? globalRealizedData : globalActiveData);
+    dataTarget.sort((a, b) => {
+      let valA = a[key], valB = b[key];
+      if (key === 'date') { valA = new Date(valA).getTime() || 0; valB = new Date(valB).getTime() || 0; }
+      if (typeof valA === 'string' && typeof valB === 'string') {
+        valA = valA.toLowerCase(); valB = valB.toLowerCase();
+        if (valA < valB) return currentSort.direction === 'asc' ? -1 : 1;
+        if (valA > valB) return currentSort.direction === 'asc' ?  1 : -1;
+        return 0;
       }
-
-      document.querySelectorAll(`#${tableId} th.sortable`).forEach(h => h.classList.remove('sort-asc', 'sort-desc'));
-      e.target.classList.add(currentSort.direction === 'asc' ? 'sort-asc' : 'sort-desc');
-
-      const dataTarget = isTxnLog ? globalTransactionLog : (isRealized ? globalRealizedData : globalActiveData);
-      dataTarget.sort((a, b) => {
-        let valA = a[column], valB = b[column];
-        if (column === 'date') { valA = new Date(valA).getTime() || 0; valB = new Date(valB).getTime() || 0; }
-        if (typeof valA === 'string' && typeof valB === 'string') {
-          valA = valA.toLowerCase(); valB = valB.toLowerCase();
-          if (valA < valB) return currentSort.direction === 'asc' ? -1 : 1;
-          if (valA > valB) return currentSort.direction === 'asc' ?  1 : -1;
-          return 0;
-        }
-        valA = valA || 0; valB = valB || 0;
-        return currentSort.direction === 'asc' ? valA - valB : valB - valA;
-      });
-
-      if (isTxnLog) transactionsPage = 1; else if (isRealized) realizedPage = 1; else activePage = 1;
-
-      if (isTxnLog) renderTransactionTable(dataTarget);
-      else renderTables(dataTarget, isRealized);
+      valA = valA || 0; valB = valB || 0;
+      return currentSort.direction === 'asc' ? valA - valB : valB - valA;
     });
+
+    if (isTxnLog) transactionsPage = 1; else if (isRealized) realizedPage = 1; else activePage = 1;
+
+    // renderDashboard (not renderTables directly) so Realized keeps its
+    // year filter applied after a sort.
+    if (isTxnLog) renderTransactionTable(dataTarget);
+    else renderDashboard();
   });
 
   // ── Initial data load ─────────────────────────────────────────────────────
@@ -1106,8 +1156,10 @@ async function processData(data, targetTab, showLoader = true) {
 
     globalRealizedData = sortRealizedByDateDesc(processedData);
     selectedRealizedYear = 'All';
+    selectedRealizedMonth = currentMonthKey();
     realizedPage = 1;
     if (currentTab === 'realized') renderDashboard();
+    else if (currentTab === 'active') renderSummaryStrip(false);
   }
 
   // ── TRANSACTION LOG ───────────────────────────────────────────────────────
@@ -1154,9 +1206,10 @@ async function processData(data, targetTab, showLoader = true) {
 
     globalTransactionLog = sortRealizedByDateDesc(processedData);
     selectedTxnYear = 'All';
-    selectedTxnMonth = 'All';
+    selectedTxnMonth = currentMonthKey();
     transactionsPage = 1;
     if (currentTab === 'transactions') renderTransactionsTab();
+    else if (currentTab === 'active') renderSummaryStrip(false);
   }
 
   if (loader) loader.classList.add('hidden');
@@ -1747,6 +1800,7 @@ function applyOptimisticDividend(ticker, category, currency, date, serverResult)
   realizedPage = 1;
 
   if (currentTab === 'realized') renderDashboard();
+  else if (currentTab === 'active') renderSummaryStrip(false);
 }
 
 // ── Realized: Yearly Summary + Monthly Breakdown ─────────────────────────────
@@ -1785,10 +1839,10 @@ function renderYearlySummaryTable(data) {
     const tradeSign = y.tradeProfit >= 0 ? '+' : '';
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td style="font-weight:600;color:var(--text-primary);">${y.year}</td>
-      <td data-label="Total Realized P&amp;L" class="${totalCls}">${totalSign}${formatCurrency(y.totalRealized)}</td>
-      <td data-label="Annual Dividends">${formatCurrency(y.dividends)}</td>
-      <td data-label="Closed Trade Profit" class="${tradeCls}">${tradeSign}${formatCurrency(y.tradeProfit)}</td>
+      <td class="strong">${y.year}</td>
+      <td class="num strong ${totalCls}">${totalSign}${formatCurrency(y.totalRealized)}</td>
+      <td class="num">${formatCurrency(y.dividends)}</td>
+      <td class="num ${tradeCls}">${tradeSign}${formatCurrency(y.tradeProfit)}</td>
     `;
     tbody.appendChild(tr);
   });
@@ -1821,10 +1875,11 @@ function renderYearFilter(data) {
 
   select.value = selectedRealizedYear;
 
+  // Drives only the Monthly breakdown chart — the table and summary follow
+  // the page-level month picker instead.
   select.addEventListener('change', () => {
     selectedRealizedYear = select.value === 'All' ? 'All' : Number(select.value);
-    realizedPage = 1;
-    renderDashboard();
+    renderMonthlyChart(globalRealizedData);
   });
 
   container.appendChild(select);
@@ -1860,8 +1915,8 @@ function renderMonthlyChart(data) {
     data: {
       labels: MONTH_LABELS,
       datasets: [
-        { label: 'Closed Trade Profit', data: tradeProfit, backgroundColor: 'rgba(16,185,129,0.75)', borderRadius: 4, maxBarThickness: 28 },
-        { label: 'Dividends',           data: dividends,   backgroundColor: 'rgba(139,92,246,0.75)', borderRadius: 4, maxBarThickness: 28 },
+        { label: 'Closed Trade Profit', data: tradeProfit, backgroundColor: CHART_BRAND, borderRadius: 4, maxBarThickness: 28 },
+        { label: 'Dividends',           data: dividends,   backgroundColor: '#7FA7D6', borderRadius: 4, maxBarThickness: 28 },
       ]
     },
     options: {
@@ -1877,8 +1932,8 @@ function renderMonthlyChart(data) {
         }
       },
       scales: {
-        x: { grid: { display: false }, ticks: { color: '#94a3b8' } },
-        y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8', callback: (val) => formatAxisValue(val) } }
+        x: { grid: { display: false }, ticks: { color: CHART_TICK } },
+        y: { grid: { color: CHART_GRID }, ticks: { color: CHART_TICK, callback: (val) => formatAxisValue(val) } }
       }
     }
   });
@@ -1909,23 +1964,26 @@ const formatTxnMonthLabel = (monthKey) => {
 // Net Invested = Bought − Sold: positive means net money went INTO the
 // portfolio this month, negative means net money came OUT (sold more than
 // bought) — directly answers "did I put in money this month?".
-function computeThisMonthCashFlow(data) {
-  const now = new Date();
-  const year = now.getFullYear(), month = now.getMonth();
+const inMonth     = (dateStr, monthKey) => monthKey === 'All' || getTxnMonthKey(dateStr) === monthKey;
+const periodLabel = (monthKey) => monthKey === 'All' ? 'All months' : formatTxnMonthLabel(monthKey);
 
+function computeMonthCashFlow(data, monthKey) {
   let bought = 0, sold = 0;
   data.forEach(item => {
-    const d = new Date(item.date);
-    if (isNaN(d.getTime()) || d.getFullYear() !== year || d.getMonth() !== month) return;
+    if (!inMonth(item.date, monthKey)) return;
     if (item.type === 'Buy') bought += item.totalAmount || 0;
     else                     sold   += item.totalAmount || 0;
   });
-
   return { bought, sold, net: bought - sold };
 }
 
+// The Overview's "Net invested" figure always means the current month,
+// whatever the Activity page's picker is set to.
+const computeThisMonthCashFlow = (data) => computeMonthCashFlow(data, currentMonthKey());
+
 function renderThisMonthStat(data) {
-  const { bought, sold, net } = computeThisMonthCashFlow(data);
+  const { bought, sold, net } = computeMonthCashFlow(data, selectedTxnMonth);
+  const period = periodLabel(selectedTxnMonth);
 
   const boughtEl = document.getElementById('txn-bought-value');
   const soldEl    = document.getElementById('txn-sold-value');
@@ -1933,13 +1991,54 @@ function renderThisMonthStat(data) {
   const netBadge  = document.getElementById('txn-net-badge');
   if (!boughtEl || !soldEl || !netEl || !netBadge) return;
 
+  document.getElementById('txn-bought-label').textContent = `Bought · ${period}`;
+  document.getElementById('txn-sold-label').textContent   = `Sold · ${period}`;
+  document.getElementById('txn-net-label').textContent    = `Net invested · ${period}`;
+  document.getElementById('txn-table-title').textContent  = `Transaction log · ${period}`;
+
   boughtEl.textContent = formatCurrency(bought);
-  soldEl.textContent    = formatCurrency(sold);
-  netEl.textContent     = `${net >= 0 ? '+' : ''}${formatCurrency(net)}`;
-  netEl.className       = `widget-value ${net >= 0 ? 'profit-positive' : 'profit-negative'}`;
-  netBadge.textContent  = net >= 0 ? 'Net money in' : 'Net money out';
-  netBadge.style.backgroundColor = net >= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)';
-  netBadge.style.color           = net >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
+  soldEl.textContent   = formatCurrency(sold);
+  netEl.textContent    = signedCcy(net);
+  netEl.className      = `stat-value ${toneOf(net)}`;
+  netBadge.textContent = net >= 0 ? 'Net money in' : 'Net money out';
+  netBadge.className   = `stat-sub ${toneOf(net)}`;
+}
+
+// Month picker shared by Activity and Realized P&L. Options are every
+// Year+Month present in the data plus the current month — so the default is
+// always selectable, even before anything's been logged this month.
+function renderMonthSelect(containerId, selectId, dates, selected, onChange) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.innerHTML = '';
+
+  const keys = new Set(dates.map(d => getTxnMonthKey(d)).filter(k => k !== 'Unknown'));
+  keys.add(currentMonthKey());
+
+  const select = document.createElement('select');
+  select.id        = selectId;
+  select.className = 'ticker-select';
+  select.setAttribute('aria-label', 'Filter by month');
+
+  [['All', 'All months'], ...[...keys].sort((a, b) => b.localeCompare(a)).map(k => [k, formatTxnMonthLabel(k)])]
+    .forEach(([value, label]) => {
+      const opt = document.createElement('option');
+      opt.value       = value;
+      opt.textContent = label;
+      select.appendChild(opt);
+    });
+
+  select.value = selected;
+  select.addEventListener('change', () => onChange(select.value));
+  container.appendChild(select);
+}
+
+function renderRealizedMonthFilter(data) {
+  renderMonthSelect('realized-month-filter', 'realized-month-select', data.map(i => i.date), selectedRealizedMonth, (value) => {
+    selectedRealizedMonth = value;
+    realizedPage = 1;
+    renderDashboard();
+  });
 }
 
 function renderTxnYearFilter(data) {
@@ -1977,44 +2076,13 @@ function renderTxnYearFilter(data) {
   container.appendChild(select);
 }
 
-// Filters the Transaction Log TABLE (not the chart above) down to a single
-// calendar month — a plain "January" selector would be ambiguous across
-// years, so each option is a distinct Year+Month actually present in the
-// data (e.g. "October 2026"), newest first.
 function renderTxnMonthFilter(data) {
-  const container = document.getElementById('txn-month-filter');
-  if (!container) return;
-  container.innerHTML = '';
-
-  const monthKeys = [...new Set(data.map(item => getTxnMonthKey(item.date)))]
-    .filter(k => k !== 'Unknown')
-    .sort((a, b) => b.localeCompare(a));
-
-  const select = document.createElement('select');
-  select.id        = 'txn-month-select';
-  select.className = 'ticker-select';
-
-  const allOpt = document.createElement('option');
-  allOpt.value       = 'All';
-  allOpt.textContent = 'All Months';
-  select.appendChild(allOpt);
-
-  monthKeys.forEach(key => {
-    const opt = document.createElement('option');
-    opt.value       = key;
-    opt.textContent = formatTxnMonthLabel(key);
-    select.appendChild(opt);
-  });
-
-  select.value = selectedTxnMonth;
-
-  select.addEventListener('change', () => {
-    selectedTxnMonth = select.value;
+  renderMonthSelect('txn-month-filter', 'txn-month-select', data.map(i => i.date), selectedTxnMonth, (value) => {
+    selectedTxnMonth = value;
     transactionsPage = 1;
+    renderThisMonthStat(globalTransactionLog);
     renderTransactionTable(globalTransactionLog);
   });
-
-  container.appendChild(select);
 }
 
 function computeTxnMonthlyCashFlow(data, year) {
@@ -2080,8 +2148,8 @@ function renderTxnMonthlyChart(data) {
     data: {
       labels,
       datasets: [
-        { label: 'Bought', data: bought, backgroundColor: 'rgba(16,185,129,0.75)', borderRadius: 4, maxBarThickness: 28 },
-        { label: 'Sold',   data: sold,   backgroundColor: 'rgba(239,68,68,0.75)',  borderRadius: 4, maxBarThickness: 28 },
+        { label: 'Bought', data: bought, backgroundColor: CHART_BRAND, borderRadius: 4, maxBarThickness: 28 },
+        { label: 'Sold',   data: sold,   backgroundColor: '#7FA7D6',  borderRadius: 4, maxBarThickness: 28 },
       ]
     },
     options: {
@@ -2097,8 +2165,8 @@ function renderTxnMonthlyChart(data) {
         }
       },
       scales: {
-        x: { grid: { display: false }, ticks: { color: '#94a3b8' } },
-        y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8', callback: (val) => formatAxisValue(val) } }
+        x: { grid: { display: false }, ticks: { color: CHART_TICK } },
+        y: { grid: { color: CHART_GRID }, ticks: { color: CHART_TICK, callback: (val) => formatAxisValue(val) } }
       }
     }
   });
@@ -2145,17 +2213,17 @@ function renderTransactionTable(data) {
     const typeBadge = `<span class="type-badge ${isBuy ? 'buy' : 'sell'}">${item.type}</span>`;
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td class="mobile-date">${item.date}</td>
-      <td data-label="Type">${typeBadge}</td>
-      <td class="ticker-cell"><div style="display:flex;flex-direction:column;">
-        <span style="font-weight:600;color:var(--text-primary);font-size:0.95rem;">${item.stockName}</span>
-        <span style="font-size:0.7rem;color:var(--text-secondary);opacity:0.8;">${item.ticker}</span>
+      <td class="mobile-date">${escapeHtml(item.date)}</td>
+      <td>${typeBadge}</td>
+      <td class="ticker-cell"><div class="sym">
+        <span class="sym-ticker">${escapeHtml(item.ticker)}</span>
+        <span class="sym-name">${escapeHtml(item.stockName)}</span>
       </div></td>
-      <td data-label="Currency"><span class="currency-badge ${item.originalBase === 'SGD' ? 'sgd' : 'usd'}">${item.originalBase}</span></td>
-      <td data-label="Shares">${item.shares.toLocaleString()}</td>
-      <td data-label="Transacted Price">${formatCurrency(item.price)}</td>
-      <td data-label="Commission">${item.commission > 0 ? formatCurrency(item.commission) : '–'}</td>
-      <td data-label="Total Amount">${formatCurrency(item.totalAmount)}</td>
+      <td><span class="currency-badge ${item.originalBase === 'SGD' ? 'sgd' : 'usd'}">${escapeHtml(item.originalBase)}</span></td>
+      <td class="num">${item.shares.toLocaleString()}</td>
+      <td class="num">${formatCurrency(item.price)}</td>
+      <td class="num">${item.commission > 0 ? formatCurrency(item.commission) : '–'}</td>
+      <td class="num strong">${formatCurrency(item.totalAmount)}</td>
     `;
     tbody.appendChild(tr);
   });
@@ -2171,6 +2239,103 @@ function renderTransactionsTab() {
 
 // ── Dashboard Rendering ───────────────────────────────────────────────────────
 
+// ── Account summary strip (Overview / Realized P&L) ─────────────────────────
+
+const toneOf    = (n) => n > 0 ? 'pos' : n < 0 ? 'neg' : '';
+const signedCcy = (n) => `${n >= 0 ? '+' : '−'}${formatCurrency(Math.abs(n))}`;
+const arrowPct  = (p) => `${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(2)}%`;
+
+// Fills one of the five #stat-N cells; passing no label hides the cell.
+function setStat(n, { label, value = '–', sub = '', tone = '', subTone = '' } = {}) {
+  const box = document.getElementById(`stat-${n}`);
+  if (!box) return;
+  if (!label) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.querySelector('.stat-label').textContent = label;
+  const valueEl = box.querySelector('.stat-value');
+  valueEl.textContent = value;
+  valueEl.className   = `stat-value ${tone}`;
+  const subEl = box.querySelector('.stat-sub');
+  subEl.textContent = sub;
+  subEl.className   = `stat-sub ${subTone}`;
+}
+
+// Today's P&L from Finnhub's per-quote day change. Holdings priced from the
+// sheet's Live Price column (non-US) carry no day change, so they're left
+// out rather than counted as flat.
+function computeDayPnl(holdings) {
+  let dayPnl = 0, coveredMv = 0, covered = 0;
+  holdings.forEach(item => {
+    const d = item.dayChangePct;
+    if (!hasChangePct(d) || !(item.totalMktVal > 0)) return;
+    const prev = item.totalMktVal / (1 + d / 100);
+    dayPnl    += item.totalMktVal - prev;
+    coveredMv += item.totalMktVal;
+    covered++;
+  });
+  const base = coveredMv - dayPnl;
+  return { dayPnl, pct: base > 0 ? (dayPnl / base) * 100 : 0, covered };
+}
+
+function renderSummaryStrip(isRealized) {
+  const thisYear = new Date().getFullYear();
+  const realizedThisYear = globalRealizedData
+    .filter(item => getRealizedYear(item.date) === thisYear)
+    .reduce((sum, item) => sum + (item.profit || 0), 0);
+
+  if (isRealized) {
+    const period = periodLabel(selectedRealizedMonth);
+    const rows   = globalRealizedData.filter(item => inMonth(item.date, selectedRealizedMonth));
+    let dividendTotal = 0, tradeProfitTotal = 0, tradeCostTotal = 0, trades = 0, dividends = 0;
+    rows.forEach(item => {
+      if (item.type === 'Dividend') {
+        dividendTotal += item.profit || 0;
+        dividends++;
+      } else {
+        tradeProfitTotal += item.profit    || 0;
+        tradeCostTotal   += item.totalCost || 0;
+        trades++;
+      }
+    });
+    const totalRealized = dividendTotal + tradeProfitTotal;
+    const overallReturn = tradeCostTotal > 0 ? (totalRealized    / tradeCostTotal) * 100 : 0;
+    const tradeReturn   = tradeCostTotal > 0 ? (tradeProfitTotal / tradeCostTotal) * 100 : 0;
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    setStat(1, { label: `Realized P&L · ${period}`, value: signedCcy(totalRealized), tone: toneOf(totalRealized),
+                 sub: tradeCostTotal > 0 ? `${arrowPct(overallReturn)} on cost` : `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}`,
+                 subTone: tradeCostTotal > 0 ? toneOf(overallReturn) : '' });
+    setStat(2, { label: `Closed-trade P&L · ${period}`, value: signedCcy(tradeProfitTotal), tone: toneOf(tradeProfitTotal),
+                 sub: tradeCostTotal > 0 ? `${arrowPct(tradeReturn)} on cost` : plural(trades, 'trade'),
+                 subTone: tradeCostTotal > 0 ? toneOf(tradeReturn) : '' });
+    setStat(3, { label: `Dividends · ${period}`, value: signedCcy(dividendTotal), tone: toneOf(dividendTotal), sub: plural(dividends, 'payout') });
+    setStat(4, { label: `Realized · ${thisYear} to date`, value: signedCcy(realizedThisYear), tone: toneOf(realizedThisYear), sub: 'Trades + dividends' });
+    setStat(5);
+    return;
+  }
+
+  let totalMv = 0, totalCost = 0, unrealized = 0;
+  globalActiveData.forEach(item => {
+    totalMv    += item.totalMktVal || 0;
+    totalCost  += item.totalCost   || 0;
+    unrealized += item.profit      || 0;
+  });
+  const unrealizedPct = totalCost > 0 ? (unrealized / totalCost) * 100 : 0;
+  const day = computeDayPnl(globalActiveData);
+  const month = computeThisMonthCashFlow(globalTransactionLog);
+  const monthLabel = MONTH_LABELS[new Date().getMonth()];
+
+  setStat(1, { label: 'Market value', value: formatCurrency(totalMv), sub: `Cost basis ${formatCurrency(totalCost)}` });
+  setStat(2, day.covered > 0
+    ? { label: "Day's P&L", value: signedCcy(day.dayPnl), tone: toneOf(day.dayPnl), sub: `${arrowPct(day.pct)} today`, subTone: toneOf(day.pct) }
+    : { label: "Day's P&L", value: '–', sub: 'Needs live quotes (Finnhub key)' });
+  setStat(3, { label: 'Unrealized P&L', value: signedCcy(unrealized), tone: toneOf(unrealized),
+               sub: `${arrowPct(unrealizedPct)} on cost`, subTone: toneOf(unrealizedPct) });
+  setStat(4, { label: `Realized P&L · ${thisYear}`, value: signedCcy(realizedThisYear), tone: toneOf(realizedThisYear), sub: 'Trades + dividends' });
+  setStat(5, { label: `Net invested · ${monthLabel}`, value: signedCcy(month.net),
+               sub: `Bought ${formatCurrency(month.bought)} · Sold ${formatCurrency(month.sold)}` });
+}
+
 function renderDashboard() {
   // When currency toggles on the history tab, just re-render the chart
   if (currentTab === 'history') { renderHistoryChart(); return; }
@@ -2184,91 +2349,20 @@ function renderDashboard() {
   const isRealized = currentTab === 'realized';
   const data = isRealized ? globalRealizedData : globalActiveData;
 
-  const w1 = document.getElementById('widget-1');
-  const w2 = document.getElementById('widget-2');
-  const tradeBadgeEl = document.getElementById('trade-return-badge');
+  const pageTitle    = document.getElementById('page-title');
+  const pageSubtitle = document.getElementById('page-subtitle');
+  if (pageTitle)    pageTitle.textContent    = isRealized ? 'Realized P&L' : 'Portfolio Overview';
+  if (pageSubtitle) pageSubtitle.textContent = isRealized
+    ? `Closed trades and dividends · values in ${activeCurrency}`
+    : `All holdings · values in ${activeCurrency}`;
+  document.getElementById('realized-period')?.classList.toggle('hidden', !isRealized);
 
-  const setBadge = (el, pct) => {
-    el.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-    el.style.backgroundColor = pct >= 0 ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)';
-    el.style.color = pct >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
-  };
-
-  if (isRealized) {
-    // ── Split dividends vs closed trades ──────────────────────────────────
-    let dividendTotal    = 0;
-    let tradeProfitTotal = 0;
-    let tradeCostTotal   = 0;
-    data.forEach(item => {
-      if (item.type === 'Dividend') {
-        dividendTotal += item.profit || 0;
-      } else {
-        tradeProfitTotal += item.profit    || 0;
-        tradeCostTotal   += item.totalCost || 0;
-      }
-    });
-    const totalRealizedProfit = dividendTotal + tradeProfitTotal;
-    const overallReturn = tradeCostTotal > 0 ? (totalRealizedProfit / tradeCostTotal) * 100 : 0;
-    const tradeReturn   = tradeCostTotal > 0 ? (tradeProfitTotal    / tradeCostTotal) * 100 : 0;
-
-    if (w1) w1.style.display = 'flex';
-    if (w2) w2.style.display = 'flex';
-
-    document.getElementById('title-val').textContent  = 'Total Realized P&L';
-    document.getElementById('title-cost').textContent = 'Dividend Payout';
-    document.getElementById('title-prof').textContent = 'Closed Trade P&L';
-
-    const totalValEl = document.getElementById('total-value');
-    totalValEl.textContent = formatCurrency(totalRealizedProfit);
-    totalValEl.className   = `widget-value ${totalRealizedProfit >= 0 ? 'profit-positive' : 'profit-negative'}`;
-
-    const totalCostEl = document.getElementById('total-cost');
-    totalCostEl.textContent = formatCurrency(dividendTotal);
-    totalCostEl.className   = `widget-value ${dividendTotal >= 0 ? 'profit-positive' : 'profit-negative'}`;
-
-    const profitEl = document.getElementById('total-profit');
-    profitEl.textContent = formatCurrency(tradeProfitTotal);
-    profitEl.className   = `widget-value ${tradeProfitTotal >= 0 ? 'profit-positive' : 'profit-negative'}`;
-
-    setBadge(document.getElementById('total-return-badge'), overallReturn);
-    if (tradeBadgeEl) { tradeBadgeEl.style.display = 'inline-block'; setBadge(tradeBadgeEl, tradeReturn); }
-
-  } else {
-    // ── Active portfolio ───────────────────────────────────────────────────
-    let totalGross = 0, totalCost = 0, totalProfitAgg = 0;
-    data.forEach(item => {
-      totalGross     += item.totalMktVal || 0;
-      totalCost      += (item.totalMktVal - item.profit) || 0;
-      totalProfitAgg += item.profit || 0;
-    });
-    const overallReturn = totalCost > 0 ? (totalProfitAgg / totalCost) * 100 : 0;
-
-    if (w1) w1.style.display = 'flex';
-    if (w2) w2.style.display = 'flex';
-
-    document.getElementById('title-val').textContent  = 'Total Market Value';
-    document.getElementById('title-cost').textContent = 'Total Cost Value';
-    document.getElementById('title-prof').textContent = 'Unrealized Profit';
-
-    const totalValEl = document.getElementById('total-value');
-    totalValEl.textContent = formatCurrency(totalGross);
-    totalValEl.className   = 'widget-value';
-
-    document.getElementById('total-cost').textContent = formatCurrency(totalCost);
-    document.getElementById('total-cost').className   = 'widget-value';
-
-    const profitEl = document.getElementById('total-profit');
-    profitEl.textContent = formatCurrency(totalProfitAgg);
-    profitEl.className   = `widget-value ${totalProfitAgg >= 0 ? 'profit-positive' : 'profit-negative'}`;
-
-    setBadge(document.getElementById('total-return-badge'), overallReturn);
-    if (tradeBadgeEl) tradeBadgeEl.style.display = 'none';
-  }
+  renderSummaryStrip(isRealized);
 
   const indicator = document.getElementById('data-source-indicator');
   if (indicator) {
     if (isRealized) {
-      indicator.innerHTML = '● <span style="color:var(--accent-purple);">Offline Master Record</span>';
+      indicator.textContent = '· From your Realized History sheet';
     } else {
       const usedFinnhub = data.some(i => i.source === 'Finnhub');
       const usedYahoo   = data.some(i => i.source === 'Yahoo');
@@ -2276,8 +2370,8 @@ function renderDashboard() {
       if (usedFinnhub) parts.push(`<span style="color:${SOURCE_COLORS.Finnhub};">Finnhub</span>`);
       if (usedYahoo)   parts.push(`<span style="color:${SOURCE_COLORS.Yahoo};">Yahoo Finance</span>`);
       indicator.innerHTML = parts.length
-        ? `● Data Source: ${parts.join(' & ')}`
-        : '● System Output';
+        ? `· Prices: ${parts.join(' &amp; ')}`
+        : '· Prices: from your sheet (no live quotes)';
     }
   }
 
@@ -2291,9 +2385,8 @@ function renderDashboard() {
     portfolioContent?.classList.remove('active-mode');
     renderYearlySummaryTable(data);
     renderYearFilter(data);
-    tableData = selectedRealizedYear === 'All'
-      ? data
-      : data.filter(item => getRealizedYear(item.date) === selectedRealizedYear);
+    renderRealizedMonthFilter(data);
+    tableData = data.filter(item => inMonth(item.date, selectedRealizedMonth));
     renderMonthlyChart(data);
   } else {
     if (realizedExtra) realizedExtra.classList.add('hidden');
@@ -2342,21 +2435,131 @@ function renderPagination(containerId, totalItems, currentPage, onPageChange) {
 
 // ── Table Rendering ───────────────────────────────────────────────────────────
 
+const ccyTag = (base) => base === 'SGD' ? '<span class="ccy-tag">SGD</span>' : '';
+const plCls  = (n) => n >= 0 ? 'profit-positive' : 'profit-negative';
+const plSign = (n) => n >= 0 ? '+' : '';
+
+// Column set shared by the flat Positions table (static <thead> in
+// index.html) and every grouped table built below — keep the two in sync.
+const POSITION_COLUMNS = [
+  { key: 'ticker',       label: 'Symbol',         num: false },
+  { key: 'shares',       label: 'Qty',            num: true  },
+  { key: 'costPrice',    label: 'Avg cost',       num: true  },
+  { key: 'totalCost',    label: 'Cost basis',     num: true  },
+  { key: 'mktPrice',     label: 'Last',           num: true  },
+  { key: 'dayChangePct', label: 'Day chg',        num: true  },
+  { key: 'totalMktVal',  label: 'Mkt value',      num: true  },
+  { key: 'profit',       label: 'Unrealized P&L', num: true  },
+  { key: 'weight',       label: '% port',         num: true  },
+];
+
+function positionRowHtml(item, totalMv) {
+  const srcColor = SOURCE_COLORS[item.source] || 'var(--accent-red)';
+  const weight   = totalMv > 0 ? (item.totalMktVal / totalMv) * 100 : 0;
+  const dayCls   = hasChangePct(item.dayChangePct) ? plCls(item.dayChangePct) : '';
+  return `
+    <td class="ticker-cell"><div class="sym">
+      <span class="sym-ticker">${escapeHtml(item.ticker)}${ccyTag(item.originalBase)}</span>
+      <span class="sym-name">${escapeHtml(item.stockName)}</span>
+    </div></td>
+    <td class="num">${item.shares.toLocaleString()}</td>
+    <td class="num">${formatCurrency(item.costPrice)}</td>
+    <td class="num">${formatCurrency(item.totalCost)}</td>
+    <td class="num">${formatCurrency(item.mktPrice)}${item.source ? `<span class="src" style="color:${srcColor}">${item.source}</span>` : ''}</td>
+    <td class="num ${dayCls}">${formatChangePct(item.dayChangePct)}</td>
+    <td class="num strong">${formatCurrency(item.totalMktVal)}</td>
+    <td class="num ${plCls(item.profit)}">${plSign(item.profit)}${formatCurrency(item.profit)} <span class="sub-pct">(${plSign(item.profitPct)}${item.profitPct.toFixed(2)}%)</span></td>
+    <td class="num">${weight.toFixed(1)}%</td>
+  `;
+}
+
+function positionsHeadHtml() {
+  return `<tr>${POSITION_COLUMNS.map(col => {
+    const sorted = currentSort.table === 'table-active' && currentSort.column === col.key
+      ? (currentSort.direction === 'asc' ? ' sort-asc' : ' sort-desc') : '';
+    return `<th scope="col" data-sort="${col.key}" class="sortable${col.num ? ' num' : ''}${sorted}">${escapeHtml(col.label)}</th>`;
+  }).join('')}</tr>`;
+}
+
+// Category groups ordered by market value (largest first); rows inside a
+// group keep globalActiveData's current order, so column sorting still applies.
+function groupPositionsByCategory(data) {
+  const map = new Map();
+  data.forEach(item => {
+    const cat = item.category || 'Other';
+    if (!map.has(cat)) map.set(cat, []);
+    map.get(cat).push(item);
+  });
+  return [...map.entries()]
+    .map(([category, items]) => ({ category, items, mv: items.reduce((s, i) => s + (i.totalMktVal || 0), 0) }))
+    .sort((a, b) => b.mv - a.mv);
+}
+
+function renderGroupedPositions(groups, pageItems, totalMv) {
+  const container = document.getElementById('positions-grouped');
+  if (!container) return;
+  const onPage = new Set(pageItems);
+
+  container.innerHTML = groups.map(group => {
+    const rows = group.items.filter(i => onPage.has(i));
+    if (rows.length === 0) return '';
+
+    // Subtotals cover the whole category, even when pagination splits it.
+    const cost   = group.items.reduce((s, i) => s + (i.totalCost || 0), 0);
+    const profit = group.items.reduce((s, i) => s + (i.profit    || 0), 0);
+    const day    = computeDayPnl(group.items);
+    const pct    = cost > 0 ? (profit / cost) * 100 : 0;
+    const weight = totalMv > 0 ? (group.mv / totalMv) * 100 : 0;
+    const count  = group.items.length;
+
+    return `
+      <div class="group">
+        <div class="group-head">
+          <h3 class="group-title">${escapeHtml(group.category)} <span>· ${count} position${count === 1 ? '' : 's'}</span></h3>
+          <span class="group-meta">${weight.toFixed(1)}% of portfolio</span>
+        </div>
+        <div class="table-responsive table-frame">
+          <table class="data-table positions-table" data-sort-table="table-active">
+            <thead>${positionsHeadHtml()}</thead>
+            <tbody>${rows.map(item => `<tr>${positionRowHtml(item, totalMv)}</tr>`).join('')}</tbody>
+            <tfoot>
+              <tr>
+                <td>${escapeHtml(group.category)} subtotal</td>
+                <td class="num"><br></td>
+                <td class="num"><br></td>
+                <td class="num">${formatCurrency(cost)}</td>
+                <td class="num"><br></td>
+                <td class="num ${day.covered ? plCls(day.pct) : ''}">${day.covered ? formatChangePct(day.pct) : '–'}</td>
+                <td class="num">${formatCurrency(group.mv)}</td>
+                <td class="num ${plCls(profit)}">${plSign(profit)}${formatCurrency(profit)} <span class="sub-pct">(${plSign(pct)}${pct.toFixed(2)}%)</span></td>
+                <td class="num">${weight.toFixed(1)}%</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 function renderTables(data, isRealized) {
-  const tableActive   = document.getElementById('table-active');
-  const tableRealized = document.getElementById('table-realized');
-  const headTitle     = document.getElementById('table-head-title');
+  const tableActive    = document.getElementById('table-active');
+  const tableRealized  = document.getElementById('table-realized');
+  const headTitle      = document.getElementById('table-head-title');
+  const grouped        = document.getElementById('positions-grouped');
+  const flatWrap       = document.getElementById('positions-flat');
+  const tools          = document.getElementById('positions-tools');
   const logPurchaseBtn = document.getElementById('log-purchase-btn');
-  const logSaleBtn      = document.getElementById('log-sale-btn');
+  const logSaleBtn     = document.getElementById('log-sale-btn');
 
   if (logPurchaseBtn) logPurchaseBtn.classList.toggle('hidden', isRealized);
   if (logSaleBtn)     logSaleBtn.classList.toggle('hidden', isRealized);
+  if (tools)          tools.classList.toggle('hidden', isRealized);
 
   const totalPages = Math.max(1, Math.ceil(data.length / PAGE_SIZE));
   if (isRealized) realizedPage = Math.min(realizedPage, totalPages);
   else            activePage   = Math.min(activePage,   totalPages);
-  const page     = isRealized ? realizedPage : activePage;
-  const pageData = data.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const page = isRealized ? realizedPage : activePage;
 
   renderPagination('portfolio-pagination', data.length, page, (newPage) => {
     if (isRealized) realizedPage = newPage; else activePage = newPage;
@@ -2364,74 +2567,74 @@ function renderTables(data, isRealized) {
   });
 
   if (isRealized) {
+    if (grouped) { grouped.innerHTML = ''; grouped.classList.add('hidden'); }
+    flatWrap?.classList.remove('hidden');
     tableActive.classList.add('hidden');
     tableRealized.classList.remove('hidden');
-    tableRealized.style.display = 'table';
-    headTitle.textContent = 'Historical Closed Transactions';
+    headTitle.innerHTML = `Closed trades &amp; dividends <span class="count">(${data.length})</span>`;
 
+    const pageData = data.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
     const tbody = document.getElementById('realized-body');
     tbody.innerHTML = '';
+    if (data.length === 0) {
+      const msg = selectedRealizedMonth === 'All'
+        ? 'No closed trades or dividends yet.'
+        : `No closed trades or dividends in ${periodLabel(selectedRealizedMonth)}. Pick another month, or All months, above.`;
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-row">${escapeHtml(msg)}</td></tr>`;
+    }
     pageData.forEach(item => {
-      const pos   = item.profit >= 0;
-      const cls   = pos ? 'profit-positive' : 'profit-negative';
-      const sign  = pos ? '+' : '';
-      const sgdBadge = item.originalBase === 'SGD'
-        ? ' <span style="font-size:0.6rem;background:rgba(255,255,255,0.1);padding:2px 4px;border-radius:4px;color:#94a3b8;margin-left:4px;">SGD</span>'
-        : '';
+      const profit     = item.profit || 0;
       const isDividend = item.type === 'Dividend';
       const typeBadge  = `<span class="type-badge ${isDividend ? 'dividend' : 'trade'}">${isDividend ? 'Dividend' : 'Trade'}</span>`;
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td class="mobile-date">${item.date}</td>
-        <td class="ticker-cell"><div style="display:flex;flex-direction:column;">
-          <span style="font-weight:600;color:var(--text-primary);font-size:0.95rem;">${item.stockName}</span>
-          <span style="font-size:0.7rem;color:var(--text-secondary);opacity:0.8;">${item.ticker}${sgdBadge}</span>
+        <td class="mobile-date">${escapeHtml(item.date)}</td>
+        <td class="ticker-cell"><div class="sym">
+          <span class="sym-ticker">${escapeHtml(item.ticker)}${ccyTag(item.originalBase)}</span>
+          <span class="sym-name">${escapeHtml(item.stockName)}</span>
         </div></td>
-        <td data-label="Category"><span class="category-badge">${item.category}</span></td>
-        <td data-label="Type">${typeBadge}</td>
-        <td data-label="Currency"><span class="currency-badge ${item.originalBase === 'SGD' ? 'sgd' : 'usd'}">${item.originalBase}</span></td>
-        <td data-label="Shares">${item.shares > 0 ? item.shares.toLocaleString() : '–'}</td>
-        <td data-label="Sell Price">${item.sellPrice > 0 ? formatCurrency(item.sellPrice) : '–'}</td>
-        <td data-label="Fees">${item.commission > 0 ? formatCurrency(item.commission) : '–'}</td>
-        <td data-label="P&amp;L" class="${cls}">${sign}${formatCurrency(item.profit || 0)}</td>
-        <td data-label="Return" class="${cls}">${sign}${(item.profitPct || 0).toFixed(2)}%</td>
+        <td><span class="category-badge">${escapeHtml(item.category)}</span></td>
+        <td>${typeBadge}</td>
+        <td><span class="currency-badge ${item.originalBase === 'SGD' ? 'sgd' : 'usd'}">${escapeHtml(item.originalBase)}</span></td>
+        <td class="num">${item.shares > 0 ? item.shares.toLocaleString() : '–'}</td>
+        <td class="num">${item.sellPrice > 0 ? formatCurrency(item.sellPrice) : '–'}</td>
+        <td class="num">${item.commission > 0 ? formatCurrency(item.commission) : '–'}</td>
+        <td class="num strong ${plCls(profit)}">${plSign(profit)}${formatCurrency(profit)}</td>
+        <td class="num ${plCls(profit)}">${plSign(item.profitPct || 0)}${(item.profitPct || 0).toFixed(2)}%</td>
       `;
       tbody.appendChild(tr);
     });
-  } else {
-    tableRealized.classList.add('hidden');
-    tableActive.classList.remove('hidden');
-    tableActive.style.display = 'table';
-    headTitle.textContent = 'Live Holdings Breakdown';
-
-    const tbody = document.getElementById('holdings-body');
-    tbody.innerHTML = '';
-    pageData.forEach(item => {
-      const pos  = item.profit >= 0;
-      const cls  = pos ? 'profit-positive' : 'profit-negative';
-      const sign = pos ? '+' : '';
-      const sgdBadge = item.originalBase === 'SGD'
-        ? ' <span style="font-size:0.6rem;background:rgba(255,255,255,0.1);padding:2px 4px;border-radius:4px;color:#94a3b8;margin-left:4px;">SGD</span>'
-        : '';
-      const srcColor = SOURCE_COLORS[item.source] || 'var(--accent-red)';
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td class="ticker-cell"><div style="display:flex;flex-direction:column;">
-          <span style="font-weight:600;color:var(--text-primary);font-size:0.95rem;">${item.stockName}</span>
-          <span style="font-size:0.7rem;color:var(--text-secondary);opacity:0.8;">${item.ticker}${sgdBadge}</span>
-        </div></td>
-        <td data-label="Category"><span class="category-badge">${item.category}</span></td>
-        <td data-label="Shares">${item.shares.toLocaleString()}</td>
-        <td data-label="Cost / Share">${formatCurrency(item.costPrice)}</td>
-        <td data-label="Total Cost">${formatCurrency(item.totalCost)}</td>
-        <td data-label="Mkt Price">${formatCurrency(item.mktPrice)} <span style="font-size:0.60rem;color:${srcColor};display:block;">${item.source}</span></td>
-        <td data-label="Market Value">${formatCurrency(item.totalMktVal)}</td>
-        <td data-label="P&amp;L" class="${cls}">${sign}${formatCurrency(item.profit)}</td>
-        <td data-label="Return" class="${cls}">${sign}${item.profitPct.toFixed(2)}%</td>
-      `;
-      tbody.appendChild(tr);
-    });
+    return;
   }
+
+  tableRealized.classList.add('hidden');
+  headTitle.innerHTML = `Positions <span class="count">(${data.length})</span>`;
+  const totalMv = data.reduce((s, i) => s + (i.totalMktVal || 0), 0);
+
+  if (positionsGroupBy === 'category') {
+    // Paginate across the groups' display order, then regroup the page.
+    const groups   = groupPositionsByCategory(data);
+    const ordered  = groups.flatMap(g => g.items);
+    const pageData = ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    flatWrap?.classList.add('hidden');
+    tableActive.classList.add('hidden');
+    grouped?.classList.remove('hidden');
+    renderGroupedPositions(groups, pageData, totalMv);
+    return;
+  }
+
+  if (grouped) { grouped.innerHTML = ''; grouped.classList.add('hidden'); }
+  flatWrap?.classList.remove('hidden');
+  tableActive.classList.remove('hidden');
+
+  const pageData = data.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const tbody = document.getElementById('holdings-body');
+  tbody.innerHTML = '';
+  pageData.forEach(item => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = positionRowHtml(item, totalMv);
+    tbody.appendChild(tr);
+  });
 }
 
 // ── Allocation Chart ──────────────────────────────────────────────────────────
@@ -2469,13 +2672,13 @@ function renderCategoryAllocationChart(data) {
   if (!canvas) return;
   if (allocationChartInstance) allocationChartInstance.destroy();
 
-  const palette = ['#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#6366f1'];
+  const palette = [CHART_BRAND, CHART_BRAND_MID, CHART_BRAND_SOFT, '#2F5D8A', '#7FA7D6', '#D3E1F2'];
 
   allocationChartInstance = new Chart(canvas.getContext('2d'), {
     type: 'doughnut',
     data: {
       labels,
-      datasets: [{ data: values, backgroundColor: palette.slice(0, Math.min(labels.length, palette.length)), borderWidth: 0, hoverOffset: 4 }]
+      datasets: [{ data: values, backgroundColor: palette.slice(0, Math.min(labels.length, palette.length)), borderColor: '#FFFFFF', borderWidth: 2, hoverOffset: 4 }]
     },
     options: {
       responsive: true, maintainAspectRatio: false, cutout: '75%',
@@ -2532,7 +2735,7 @@ const hasChangePct = (v) => v !== null && v !== undefined && !isNaN(v);
 // Finviz-style diverging scale: solid (not translucent) fills, muted near 0%,
 // increasingly saturated/bright toward ±5%+.
 function changeToColor(changePct) {
-  if (!hasChangePct(changePct) || changePct === 0) return '#3f4b5e';
+  if (!hasChangePct(changePct) || changePct === 0) return '#6B7685';
   const magnitude = Math.min(Math.abs(changePct), 5) / 5;
   const lightness = 24 + magnitude * 22;
   const hue       = changePct > 0 ? 152 : 2;
@@ -2569,7 +2772,7 @@ function renderHoldingsHeatmap(data) {
         groups: ['ticker'],
         spacing: 2,
         borderWidth: 2,
-        borderColor: '#0B0F16',
+        borderColor: '#FFFFFF',
         captions: { display: false },
         backgroundColor: (ctx) => {
           if (ctx.type !== 'data') return 'transparent';
@@ -2581,7 +2784,7 @@ function renderHoldingsHeatmap(data) {
           font: (ctx) => {
             if (ctx.type !== 'data') return { size: 11, weight: '700' };
             const box = Math.min(ctx.raw.w || 0, ctx.raw.h || 0);
-            return { size: Math.max(11, Math.min(22, box / 4.5)), weight: '700', family: "'Outfit', sans-serif" };
+            return { size: Math.max(11, Math.min(22, box / 4.5)), weight: '700', family: "'Inter', sans-serif" };
           },
           formatter: (ctx) => {
             if (ctx.type !== 'data') return;
@@ -2640,8 +2843,8 @@ function renderDivergingChart(data) {
     data: {
       labels: rows.map(r => r.ticker),
       datasets: [
-        { label: 'Cost %',         data: rows.map(r => -r.costPct), backgroundColor: '#06b6d4', borderRadius: 4, maxBarThickness: 22 },
-        { label: 'Market Value %', data: rows.map(r => r.mktPct),   backgroundColor: '#8b5cf6', borderRadius: 4, maxBarThickness: 22 },
+        { label: 'Cost %',         data: rows.map(r => -r.costPct), backgroundColor: CHART_BRAND_SOFT, borderRadius: 4, maxBarThickness: 22 },
+        { label: 'Market Value %', data: rows.map(r => r.mktPct),   backgroundColor: CHART_BRAND, borderRadius: 4, maxBarThickness: 22 },
       ]
     },
     options: {
@@ -2659,12 +2862,12 @@ function renderDivergingChart(data) {
       },
       scales: {
         x: {
-          grid: { color: 'rgba(255,255,255,0.05)' },
-          ticks: { color: '#94a3b8', callback: (val) => `${Math.abs(val).toFixed(0)}%` }
+          grid: { color: CHART_GRID },
+          ticks: { color: CHART_TICK, callback: (val) => `${Math.abs(val).toFixed(0)}%` }
         },
         y: {
           grid: { display: false },
-          ticks: { color: '#94a3b8' }
+          ticks: { color: CHART_TICK }
         }
       }
     }
@@ -2735,7 +2938,7 @@ function renderHistoryChart() {
   const label      = selectedTicker || 'Total Portfolio';
   const color      = selectedTicker
     ? CHART_COLORS[globalSnapshotData.tickers.indexOf(selectedTicker) % CHART_COLORS.length]
-    : '#06b6d4';
+    : CHART_BRAND;
 
   // Day-over-day % change (null for first data point)
   const pctChanges = seriesData.map((v, i) => {
@@ -2803,12 +3006,12 @@ function renderHistoryChart() {
       },
       scales: {
         x: {
-          grid: { color: 'rgba(255,255,255,0.03)' },
-          ticks: { color: '#94a3b8', maxTicksLimit: 10, maxRotation: 0 }
+          grid: { color: CHART_GRID },
+          ticks: { color: CHART_TICK, maxTicksLimit: 10, maxRotation: 0 }
         },
         y: {
-          grid: { color: 'rgba(255,255,255,0.05)' },
-          ticks: { color: '#94a3b8', callback: (val) => formatAxisValue(val) }
+          grid: { color: CHART_GRID },
+          ticks: { color: CHART_TICK, callback: (val) => formatAxisValue(val) }
         }
       }
     }
@@ -3113,8 +3316,8 @@ function renderEpsChart() {
     data: {
       labels: earnings.map(e => `Q${e.quarter} ${e.year}`),
       datasets: [
-        { label: 'Actual',   data: earnings.map(e => e.actual),   backgroundColor: 'rgba(16,185,129,0.75)', borderRadius: 4, maxBarThickness: 28 },
-        { label: 'Estimate', data: earnings.map(e => e.estimate), backgroundColor: 'rgba(148,163,184,0.85)', borderRadius: 4, maxBarThickness: 28 },
+        { label: 'Actual',   data: earnings.map(e => e.actual),   backgroundColor: CHART_BRAND, borderRadius: 4, maxBarThickness: 28 },
+        { label: 'Estimate', data: earnings.map(e => e.estimate), backgroundColor: CHART_BRAND_SOFT, borderRadius: 4, maxBarThickness: 28 },
       ]
     },
     options: {
@@ -3130,8 +3333,8 @@ function renderEpsChart() {
         }
       },
       scales: {
-        x: { grid: { display: false }, ticks: { color: '#94a3b8' } },
-        y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8', callback: (val) => formatEps(val) } }
+        x: { grid: { display: false }, ticks: { color: CHART_TICK } },
+        y: { grid: { color: CHART_GRID }, ticks: { color: CHART_TICK, callback: (val) => formatEps(val) } }
       }
     }
   });

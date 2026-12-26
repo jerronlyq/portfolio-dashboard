@@ -27,14 +27,15 @@ entirely in your browser.
   4. [Deploy the dashboard](#4-deploy-the-dashboard)
   5. [Connect the dashboard to your Sheet](#5-connect-the-dashboard-to-your-sheet)
 - [Using the dashboard](#using-the-dashboard)
-  - [Active Portfolio](#active-portfolio)
+  - [Layout](#layout)
+  - [Overview](#overview)
   - [Logging a purchase](#logging-a-purchase)
   - [Logging a sale](#logging-a-sale)
   - [Logging a dividend](#logging-a-dividend)
-  - [Realized History](#realized-history)
-  - [Portfolio History](#portfolio-history)
-  - [Insights](#insights)
-  - [Transaction Log](#transaction-log)
+  - [Activity](#activity)
+  - [Performance](#performance)
+  - [Realized P&L](#realized-pl)
+  - [Research & News](#research--news)
 - [Troubleshooting](#troubleshooting)
 - [Security notes](#security-notes)
 
@@ -42,15 +43,16 @@ entirely in your browser.
 
 ## What it does
 
-The dashboard has five tabs:
+It's laid out like a brokerage account statement, with five pages in the
+left sidebar:
 
-| Tab | What you see |
+| Page | What you see |
 |---|---|
-| **Active Portfolio** | Your current holdings: live prices, cost basis, unrealized P&L, category allocation, a holdings heatmap. |
-| **Realized History** | Every closed trade and dividend you've logged: realized P&L, yearly summary, monthly breakdown chart. |
-| **Portfolio History** | A line chart of your total portfolio value over time, built from a snapshot Google takes of your holdings once a day. |
-| **Insights** | Recent news, analyst buy/hold/sell consensus, and an EPS-actual-vs-estimate chart — for whatever you currently hold. |
-| **Transaction Log** | A flat audit trail of every Buy/Sell you've logged — date, shares, commission, transacted price/share — plus a "this month" bought/sold/net cash-flow summary and a monthly Buy-vs-Sell chart. |
+| **Overview** | An account summary row (market value, today's P&L, unrealized P&L, realized P&L this year, net invested this month), a holdings heatmap, cost-vs-value chart, and your positions grouped by category with subtotals. |
+| **Activity** | A flat audit trail of every Buy/Sell you've logged — date, shares, commission, transacted price/share — plus this month's bought/sold/net cash flow and a monthly or yearly Buy-vs-Sell chart. |
+| **Performance** | A line chart of your total portfolio value over time, built from a snapshot Google takes of your holdings once a day. |
+| **Realized P&L** | Every closed trade and dividend you've logged: realized P&L, yearly summary, monthly breakdown chart. |
+| **Research & News** | Recent news, analyst buy/hold/sell consensus, and an EPS-actual-vs-estimate chart — for whatever you currently hold. |
 
 You log activity — buys, sells, dividends — through modals in the dashboard;
 those write straight back to your Google Sheet, and the dashboard updates
@@ -82,7 +84,7 @@ immediately without waiting for a page reload.
 - **Apps Script** is the only thing allowed to *write* to the Sheet. It's a
   tiny web service (free, hosted by Google) that the dashboard calls when
   you log a purchase, sale, or dividend — every logged Buy/Sell also appends
-  a row to `Transactions` (the dashboard's Transaction Log tab reads this;
+  a row to `Transactions` (the dashboard's Activity page reads this;
   auto-created on first use if missing; dividends aren't included, since
   they're cash income rather than a buy/sell). It also runs two scheduled
   jobs: a once-a-day portfolio-value snapshot for the History chart, and a
@@ -146,7 +148,7 @@ a trade.
 automatically once a day. Columns: `Date, Ticker, Shares, Price, Total
 Value, Portfolio Total, Currency`.
 
-**`Transactions`** — powers the dashboard's Transaction Log tab; auto-created
+**`Transactions`** — powers the dashboard's Activity page; auto-created
 with a default header row the first time you log a purchase or sale if it
 doesn't already exist. It's a flat audit trail, separate from `Realized
 History`: every Buy and Sell lands here as its own row, regardless of
@@ -208,7 +210,7 @@ US live prices, news, analyst ratings, and the EPS chart all come from
 [Finnhub](https://finnhub.io/). Sign up free — no credit card needed — and
 copy your API key from their dashboard. Without it, US prices fall back to
 whatever's in a `Live Price` / `Market Price` column of your sheet, and the
-Insights tab shows a prompt to add a key.
+Research & News page shows a prompt to add a key.
 
 **Non-US prices** (SGX, LSE, Xetra, Euronext, SIX, Hong Kong, Toronto) don't
 come from Finnhub (its free tier is US-only) or from the browser at all —
@@ -241,33 +243,51 @@ works — this is just the simplest one that's usually already installed.)
 
 ### 5. Connect the dashboard to your Sheet
 
-Open the dashboard, expand **Data Sources** at the top, and fill in:
+Open the dashboard and click the **⚙ settings** button (top right) to open the
+**Data sources** panel — it opens by itself on your first visit. Fill in:
 
 | Field | What to paste |
 |---|---|
-| **Google Sheet link or ID** | Your Sheet's URL (or just the ID from it) — click **Sync Sheet**. |
-| **Finnhub API Key** | From step 3. |
-| **Apps Script Web App URL** | The deployment URL from step 2. |
-| **Write Token** | The `WRITE_TOKEN` value you chose in step 2. |
+| **Google Sheet** | Your Sheet's URL (or just the ID from it) — click **Sync sheet**. |
+| **Finnhub API key** | From step 3 — click **Save Key**. |
+| **Apps Script Web App URL** | The deployment URL from step 2 — click **Save URL**. |
+| **Write token** | The `WRITE_TOKEN` value you chose in step 2 — click **Save Token**. |
 
 That's it — everything's stored in your browser only (nothing sent to any
 server of mine), so you'll need to repeat step 5 on each device/browser you
-use it from.
+use it from. The **Data sources** list at the bottom of the sidebar shows a
+green dot next to each source that's connected in this browser.
 
 ---
 
 ## Using the dashboard
 
-### Active Portfolio
+### Layout
 
-Your current holdings with live prices, unrealized P&L, a category
-breakdown chart, and a holdings heatmap. Toggle **USD/SGD** at the top to
-switch the display currency at any time. Click **↻ Refresh** to re-fetch
-live prices on demand.
+- **Top bar:** when prices were last updated, the live USD/SGD rate, a
+  **USD | SGD** switch for the display currency, **↻** to re-fetch live
+  prices, and **⚙** for data sources.
+- **Sidebar:** the five pages, plus a green/grey status dot for each data
+  source. On a phone the sidebar becomes a scrollable tab row at the top.
+
+### Overview
+
+- **Account summary row:** market value (with cost basis), **Day's P&L**
+  (from Finnhub's daily change — holdings priced from the sheet's `Live Price`
+  column don't have one, so they're left out), unrealized P&L, realized P&L
+  for the current year, and **net invested** this month (bought − sold, from
+  the Activity log).
+- **Holdings heatmap** (tile size = weight, colour = today's move) and
+  **Cost % vs market value %** per holding.
+- **Positions**, grouped by category with a subtotal row for each (switch
+  **Group by** to *None* for one flat table). Columns: quantity, average
+  cost, cost basis, last price (and where it came from), day change, market
+  value, unrealized P&L, and % of portfolio. Click any column header to sort;
+  more than 20 holdings spill onto further pages.
 
 ### Logging a purchase
 
-Click **+ Log Purchase** on the Active Portfolio tab.
+Click **Log purchase** at the top of the Overview page.
 
 *Example: you just bought 25 shares of MSFT at $410 each, plus a $5
 commission.*
@@ -287,7 +307,7 @@ dashboard updates instantly; you don't need to re-sync.
 
 ### Logging a sale
 
-Click **+ Log Sale** on the Active Portfolio tab. The ticker dropdown only
+Click **Log sale** at the top of the Overview page. The ticker dropdown only
 shows what you currently hold.
 
 *Example: you sell 10 of your 25 MSFT shares for $4,300 total, $5
@@ -321,20 +341,43 @@ The preview shows your estimated **yield on cost** (dividend ÷ what you
 originally paid for the position). Submitting appends a "Dividend" row to
 `Realized History` — it never touches `Active Holdings`.
 
-### Realized History
+### Activity
 
-Every trade and dividend you've logged (or seeded manually), with a
-year-by-year summary and a monthly breakdown chart splitting dividends from
-trading profit. Sorted newest-first by default; click any column header to
-re-sort.
+A flat ledger of every Buy and Sell you've logged, for backtracking exactly
+what you did and when — separate from Realized P&L, since it includes
+*every* purchase and sale (not just closed positions), and excludes
+dividends (they're cash income, not a buy/sell). Each row shows the date,
+type, ticker, currency, shares, transacted price per share, commission, and
+total amount (cash paid for a Buy including fees; net cash received for a
+Sell after fees).
 
-### Portfolio History
+The **Period** picker (top right) opens on the current month and controls
+both the figures and the table; choose another month or **All months** to
+change it. The three figures answer "did I put money into the market this
+month?": **Bought**, **Sold**, and **Net invested** (Bought − Sold — positive
+means net money went in, negative means you net sold). Below that, a
+Buy-vs-Sell chart you can switch between **Monthly** (with its own year
+filter) and **Yearly** — it always shows the whole trend, not just the picked
+month. The table is sorted newest-first by default and shows 20 rows per
+page; click any column header to re-sort.
+
+### Performance
 
 A line chart of your total portfolio's value over time, built from the
 daily snapshots your Apps Script backend takes automatically. Filter to a
 single ticker or view the total, and pick a date range (1W/1M/3M/All).
 
-### Insights
+### Realized P&L
+
+Every trade and dividend you've logged (or seeded manually). Like Activity,
+it has a **Period** picker that opens on the current month and filters the
+summary row (realized P&L, closed-trade P&L, dividends), the by-category
+chart, and the list of closed trades and dividends — newest first, 20 per
+page, sortable by any column. Pick **All months** to see everything. The
+year-to-date total, the monthly breakdown chart (with its own year filter)
+and the year-by-year table always cover your full history.
+
+### Research & News
 
 Select a ticker from the dropdown (or leave it on "All My Holdings" for a
 combined view) to see:
@@ -347,25 +390,8 @@ combined view) to see:
 - **EPS chart** — actual vs. analyst-estimated earnings per share for the
   last 4 quarters (single-ticker only).
 
-This tab needs a Finnhub API key (step 3 above) — without one it shows a
+This page needs a Finnhub API key (step 3 above) — without one it shows a
 prompt to add one rather than an empty/broken page.
-
-### Transaction Log
-
-A flat ledger of every Buy and Sell you've logged, for backtracking exactly
-what you did and when — separate from Realized History, since it includes
-*every* purchase and sale (not just closed positions), and excludes
-dividends (they're cash income, not a buy/sell). Each row shows the date,
-type, ticker, currency, shares, transacted price per share, commission, and
-total amount (cash paid for a Buy including fees; net cash received for a
-Sell after fees).
-
-At the top, three cards answer "did I put money into the market this
-month?": **Bought This Month**, **Sold This Month**, and **Net Invested
-This Month** (Bought − Sold — positive means net money went in, negative
-means you net sold). Below that, a bar chart breaks Buy vs. Sell cash flow
-down by month, with a year filter. Sorted newest-first by default; click any
-column header to re-sort.
 
 ---
 
@@ -385,7 +411,14 @@ doesn't recognize the `sell`/`dividend` action yet — re-paste
 `backend/google-apps-script-write-handler.gs` and deploy a new version
 (see the note at the end of step 2).
 
-**Insights tab's ticker dropdown looks empty right after opening it.**
+**Log purchase / Log sale does nothing — no error, nothing in the Sheet.**
+The Apps Script URL and write token are saved per browser, so on a new
+browser, device, private window, or after clearing site data they're blank
+and the dashboard won't send anything (the modal says to set them). Open
+**⚙ → Data sources**, re-paste both, and click **Save** next to each — the
+sidebar's **Write-back** dot turns green once both are set.
+
+**Research & News ticker dropdown looks empty right after opening it.**
 It populates from your holdings once they've finished loading — on a slow
 connection this can take a second or two, and it'll fill in on its own
 without needing to leave and re-enter the tab.
@@ -405,8 +438,8 @@ rather than blanking it.
 
 **A ticker shows no news / no analyst data / no earnings data.**
 Finnhub's free tier is US/North-America-coverage only — non-US tickers
-(e.g. SGX `.SI` listings) will legitimately come back empty on the Insights
-tab; this isn't a bug.
+(e.g. SGX `.SI` listings) will legitimately come back empty on the Research &
+News page; this isn't a bug.
 
 ## Security notes
 
@@ -417,6 +450,6 @@ tab; this isn't a bug.
   spreadsheet** viewable by anyone who has that link — not just the four
   tabs the dashboard reads. If you ever add a tab with something sensitive,
   keep that in mind.
-- Everything you type into Data Sources (Sheet ID, API key, write token) is
+- Everything you type into Data sources (Sheet ID, API key, write token) is
   stored only in your own browser's local storage — it's never sent
   anywhere except directly to Google/Finnhub from your own device.
